@@ -1,7 +1,7 @@
 import os
+import uuid
 from datetime import datetime, timezone
 
-import pymongo
 import streamlit as st
 from bson import ObjectId
 
@@ -25,10 +25,14 @@ DELIVERY_FEE = 30
 
 
 def get_db():
+    import pymongo
+
     if "mongo_uri" in st.secrets:
         uri = st.secrets["mongo_uri"]
     else:
-        uri = os.environ.get("MONGO_URI", "mongodb://127.0.0.1:27017/quickbite")
+        uri = os.environ.get("MONGO_URI")
+    if not uri:
+        return None
     client = pymongo.MongoClient(uri, serverSelectionTimeoutMS=5000)
     client.admin.command("ping")
     try:
@@ -42,6 +46,8 @@ def money(value):
 
 
 def load_products(db):
+    if db is None:
+        return [dict(p, _id=f"local-{i}") for i, p in enumerate(SEED_PRODUCTS)]
     products_col = db["products"]
     if products_col.count_documents({}) == 0:
         products_col.insert_many(SEED_PRODUCTS)
@@ -60,10 +66,11 @@ def cart_items(cart, products_by_id):
 def main():
     try:
         db = get_db()
-    except Exception as exc:
-        st.error(f"Could not connect to MongoDB: {exc}")
-        st.info("Set the `MONGO_URI` secret in Streamlit Cloud (MongoDB Atlas connection string).")
-        st.stop()
+    except Exception:
+        db = None
+    demo_mode = db is None
+    if demo_mode:
+        st.caption("Demo mode — no database connected, orders won't be saved.")
 
     products = load_products(db)
     products_by_id = {str(p["_id"]): p for p in products}
@@ -154,7 +161,7 @@ def main():
                         "customer": {"name": name.strip(), "phone": phone.strip(), "address": address.strip()},
                         "items": [
                             {
-                                "product": ObjectId(item["_id"]),
+                                "product": ObjectId(item["_id"]) if not demo_mode else item["_id"],
                                 "name": item["name"],
                                 "price": item["price"],
                                 "quantity": item["quantity"],
@@ -169,8 +176,11 @@ def main():
                         "createdAt": now,
                         "updatedAt": now,
                     }
-                    result = db["orders"].insert_one(order)
-                    st.session_state.order_done = {**order, "_id": result.inserted_id}
+                    if demo_mode:
+                        order_id = uuid.uuid4().hex[:24]
+                    else:
+                        order_id = db["orders"].insert_one(order).inserted_id
+                    st.session_state.order_done = {**order, "_id": order_id}
                     st.session_state.cart = {}
                     st.rerun()
         else:
